@@ -1,0 +1,145 @@
+[
+ {
+  "id": "usr-01",
+  "name": "Meera Joshi",
+  "email": "meera.joshi@creativewebo.edu",
+  "phone": "+91 98450 11223",
+  "role": "Organization Admin",
+  "department": "Administration",
+  "status": "Active",
+  "joined": "02 Jan 2026",
+  "courses": 0
+ },
+ {
+  "id": "usr-02",
+  "name": "Dr. Rajesh K.",
+  "email": "rajesh.k@creativewebo.edu",
+  "phone": "+91 98450 22334",
+  "role": "Trainer",
+  "department": "Engineering",
+  "status": "Active",
+  "joined": "06 Jan 2026",
+  "courses": 4
+ },
+ {
+  "id": "usr-03",
+  "name": "Sneha Roy",
+  "email": "sneha.roy@creativewebo.edu",
+  "phone": "+91 98450 33445",
+  "role": "Trainer",
+  "department": "Cloud & DevOps",
+  "status": "Active",
+  "joined": "11 Jan 2026",
+  "courses": 3
+ },
+ {
+  "id": "usr-04",
+  "name": "Aarav Sharma",
+  "email": "aarav.sharma@creativewebo.edu",
+  "phone": "+91 98111 44556",
+  "role": "Employee/Student",
+  "department": "Engineering",
+  "status": "Active",
+  "joined": "12 Jan 2026",
+  "courses": 4
+ },
+ {
+  "id": "usr-05",
+  "name": "Priya Patel",
+  "email": "priya.patel@creativewebo.edu",
+  "phone": "+91 98111 55667",
+  "role": "Employee/Student",
+  "department": "Data & AI",
+  "status": "Active",
+  "joined": "20 Jan 2026",
+  "courses": 6
+ },
+ {
+  "id": "usr-06",
+  "name": "Rohan Deshmukh",
+  "email": "rohan.deshmukh@creativewebo.edu",
+  "phone": "+91 98111 66778",
+  "role": "Employee/Student",
+  "department": "Marketing",
+  "status": "Active",
+  "joined": "03 Feb 2026",
+  "courses": 3
+ },
+ {
+  "id": "usr-07",
+  "name": "Ananya Iyer",
+  "email": "ananya.iyer@creativewebo.edu",
+  "phone": "+91 98111 77889",
+  "role": "Employee/Student",
+  "department": "Design",
+  "status": "Invited",
+  "joined": "10 Aug 2026",
+  "courses": 1
+ },
+ {
+  "id": "usr-08",
+  "name": "Vikram Malhotra",
+  "email": "vikram.malhotra@creativewebo.edu",
+  "phone": "+91 98111 88990",
+  "role": "Employee/Student",
+  "department": "Finance",
+  "status": "Active",
+  "joined": "14 Feb 2026",
+  "courses": 5
+ },
+ {
+  "id": "usr-09",
+  "name": "Nikhil Rao",
+  "email": "nikhil.rao@creativewebo.edu",
+  "phone": "+91 98111 99001",
+  "role": "Employee/Student",
+  "department": "Sales",
+  "status": "Suspended",
+  "joined": "28 Feb 2026",
+  "courses": 2
+ },
+ {
+  "id": "usr-10",
+  "name": "Kavita Nair",
+  "email": "kavita.nair@creativewebo.edu",
+  "phone": "+91 98450 10101",
+  "role": "Trainer",
+  "department": "Design",
+  "status": "Active",
+  "joined": "15 Feb 2026",
+  "courses": 2
+ },
+ {
+  "id": "usr-11",
+  "name": "Sarah Mitchell",
+  "email": "sarah.mitchell@creativewebo.edu",
+  "phone": "+91 98450 00011",
+  "role": "Super Admin",
+  "department": "Administration",
+  "status": "Active",
+  "joined": "01 Jan 2026",
+  "courses": 0
+ },
+ {
+  "id": "usr-12",
+  "name": "Rahul Menon",
+  "email": "rahul.menon@creativewebo.edu",
+  "phone": "+91 98450 20202",
+  "role": "Training Manager",
+  "department": "Engineering",
+  "status": "Active",
+  "joined": "08 Jan 2026",
+  "courses": 0
+ },
+ {
+  "id": "usr-13",
+  "name": "Neha Kapoor",
+  "email": "neha.kapoor@creativewebo.edu",
+  "phone": "+91 98450 30303",
+  "role": "Reporting Manager",
+  "department": "Finance",
+  "status": "Active",
+  "joined": "18 Jan 2026",
+  "courses": 0
+ }
+]

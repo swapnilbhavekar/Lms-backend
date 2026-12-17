@@ -1,0 +1,32 @@
+[
+ {
+  "id": "grp-1",
+  "name": "MERN Cohort — Aug 2026",
+  "description": "Fullstack bootcamp learners starting in August.",
+  "memberIds": [
+   "usr-04",
+   "usr-06",
+   "usr-08"
+  ],
+  "createdAt": "2026-08-01T09:00:00Z"
+ },
+ {
+  "id": "grp-2",
+  "name": "Cloud Upskilling — Engineering",
+  "description": "Engineering employees on the AWS certification track.",
+  "memberIds": [
+   "usr-04",
+   "usr-05"
+  ],
+  "createdAt": "2026-07-15T09:00:00Z"
+ },
+ {
+  "id": "grp-3",
+  "name": "Design Guild",
+  "description": "Designers enrolled in the design systems program.",
+  "memberIds": [
+   "usr-07"
+  ],
+  "createdAt": "2026-07-02T09:00:00Z"
+ }
+]
