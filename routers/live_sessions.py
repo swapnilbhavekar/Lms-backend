@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from lib.auth import LEARNER, TRAINER, audit, current_member, new_id, now_iso, org_scope, require_perm
 from lib.course_access import ACCESS_STATES, can_manage, load_course
+from lib.notify_email import BRAND, app_url, notify_user
 from lib.db import db
 
 router = APIRouter(prefix="/live-sessions", tags=["live-sessions"])
@@ -229,7 +230,25 @@ async def create_session(body: SessionIn, request: Request, member: dict = Depen
            "recordings": [], "registrationLog": [], **org_scope(member), "created_at": now_iso(), "created_by": member["id"]}
     await db.live_sessions.insert_one(doc)
     await audit(member, "Live session scheduled", "course", body.courseId, course["name"], f"{body.title} · {body.date} {body.time}", request)
+    await _session_emails(member, request, sid, body, course["name"], learners=True)
     return await _view(sid, member)
+
+
+async def _session_emails(member: dict, request: Request, sid: str, body: SessionIn, course_name: str, learners: bool):
+    """Assigned trainer (and, for a new session, the course's enrolled learners) — after the save succeeded."""
+    details = [("Session", body.title), ("Course", course_name), ("When", f"{body.date} {body.time} ({body.duration} min)")]
+    org = org_scope(member)
+    if body.trainerUserId:
+        await notify_user(org, body.trainerUserId, key=f"session-{sid}-trainer-{body.trainerUserId}",
+                          subject=f"Live session assigned: {body.title}"[:150], heading="You've been assigned a live session",
+                          intro="You are the trainer for this live session.", details=details,
+                          cta_label="Open my live sessions", url=app_url(request, "/dashboard/trainer/live"))
+    if learners and body.status == "Scheduled":
+        for uid in await db.enrollments.distinct("userId", {**org, "targetType": "course", "targetId": body.courseId, "state": {"$in": ACCESS_STATES}}):
+            if uid != body.trainerUserId:
+                await notify_user(org, uid, key=f"session-{sid}-learner-{uid}", subject=f"New live session: {body.title}"[:150],
+                                  heading="A live session has been scheduled", intro="A new live session was scheduled for a course you're enrolled in.",
+                                  details=details, cta_label="Open live classes", url=app_url(request, "/dashboard/learner/live"))
 
 
 @router.put("/{session_id}", response_model=SessionOut)
@@ -248,6 +267,8 @@ async def update_session(session_id: str, body: SessionIn, request: Request, mem
     await _check_conflict(body, member, session_id)
     s = await _save(session_id, member, {"$set": {**body.model_dump(), "endTime": _end(body.time, body.duration)}})
     await audit(member, "Live session updated", "course", body.courseId, course["name"], f"{body.title} · {body.status}", request)
+    if reassigning and body.trainerUserId and body.trainerUserId != old.get("trainerUserId"):
+        await _session_emails(member, request, session_id, body, course["name"], learners=False)
     return s
 
 

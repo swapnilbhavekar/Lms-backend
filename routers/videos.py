@@ -1,5 +1,6 @@
 """Video Learning: video metadata (`videos`, org-scoped, mapped to course + lesson) and per-learner watch
 progress (`video_progress`: position, duration, completed, last watched). Files live in object storage (routers/files.py)."""
+import math
 from datetime import datetime, timezone
 from typing import List
 
@@ -14,6 +15,7 @@ router = APIRouter(prefix="/videos", tags=["videos"])
 HIDE = {"_id": 0, "org_id": 0, "created_at": 0, "created_by": 0, "updated_at": 0, "updated_by": 0, "deleted": 0}
 PROGRESS_FIELDS = ("progressSec", "completed", "lastWatchedAt")
 COMPLETE_RATIO = 0.9  # same rule as the existing player
+CERT_VIDEO_THRESHOLD = 95  # certificate download rule (mirrors frontend lib/progress.ts CERT_VIDEO_THRESHOLD); not the completion ratio
 
 
 def _now_local() -> str:
@@ -36,12 +38,34 @@ async def learner_can_watch(video: dict, member: dict, check_window: bool = Fals
     return True
 
 
+async def video_watch_status(org: dict, user_id: str, course_id: str) -> dict:
+    """Certificate video rule from server data only — same calculation as frontend videoEligibility(): the course's Ready
+    videos with a duration that this learner can watch (what GET /videos returns them), duration-weighted; a completed
+    video counts in full, else min(progressSec, duration). percent/eligible are None when no measurable video exists."""
+    user = await db.users.find_one({**org, "id": user_id}, {"_id": 0, "id": 1, "role": 1}) or {"id": user_id, "role": LEARNER}
+    who = {**user, **org}
+    docs = await db.videos.find({**org, "courseId": course_id, "deleted": {"$ne": True}}, HIDE).to_list(5000)
+    vids = [v for v in docs if (v.get("status") or "Ready") == "Ready" and (v.get("durationSec") or 0) > 0
+            and (user.get("role") != LEARNER or await learner_can_watch(v, who))]
+    total = sum(v["durationSec"] for v in vids)
+    if not total:
+        return {"percent": None, "watchedSec": 0, "totalSec": 0, "videoCount": 0, "eligible": None}
+    rows = await db.video_progress.find({**org, "userId": user_id, "videoId": {"$in": [v["id"] for v in vids]}},
+                                        {"_id": 0, "videoId": 1, "progressSec": 1, "completed": 1}).to_list(len(vids))
+    mine = {r["videoId"]: r for r in rows}
+    watched = sum(v["durationSec"] if mine.get(v["id"], {}).get("completed") else min(max(mine.get(v["id"], {}).get("progressSec", 0) or 0, 0), v["durationSec"])
+                  for v in vids)
+    percent = math.floor(watched * 1000 / total) / 10
+    return {"percent": percent, "watchedSec": watched, "totalSec": total, "videoCount": len(vids), "eligible": percent >= CERT_VIDEO_THRESHOLD}
+
+
 async def _with_progress(member: dict, videos: list) -> list:
     rows = await db.video_progress.find({**org_scope(member), "userId": member["id"], "videoId": {"$in": [v["id"] for v in videos]}}, {"_id": 0}).to_list(len(videos) or 1)
     mine = {r["videoId"]: r for r in rows}
     for v in videos:
         p = mine.get(v["id"], {})
-        v.update({"progressSec": p.get("progressSec", 0), "completed": p.get("completed", False), "lastWatchedAt": p.get("lastWatchedAt")})
+        v.update({"progressSec": p.get("progressSec", 0), "completed": p.get("completed", False), "lastWatchedAt": p.get("lastWatchedAt"),
+                  "completedAt": p.get("completedAt")})
     return videos
 
 
@@ -137,10 +161,15 @@ async def save_progress(video_id: str, body: VideoProgressIn, member: dict = Dep
     at = now_iso()
     await db.video_progress.update_one(scope, {"$set": {"progressSec": round(pos), "durationSec": round(total), "completed": completed, "lastWatchedAt": at,
                                                         "courseId": video["courseId"]}, "$setOnInsert": {"firstWatchedAt": at}}, upsert=True)
+    if completed and not old.get("completed"):
+        # Real incomplete → completed transition: stamp the completion time once. The $exists guard makes concurrent
+        # completions keep the first value and never overwrites it; older completions are never backfilled.
+        await db.video_progress.update_one({**scope, "completed": True, "completedAt": {"$exists": False}}, {"$set": {"completedAt": at}})
+    completed_at = (await db.video_progress.find_one(scope, {"_id": 0, "completedAt": 1}) or {}).get("completedAt")
     if body.durationSec and not video.get("durationSec"):  # first real playback records the duration
         await db.videos.update_one({**org_scope(member), "id": video_id}, {"$set": {"durationSec": round(body.durationSec)}})
         video["durationSec"] = round(body.durationSec)
-    return {**video, "progressSec": round(pos), "completed": completed, "lastWatchedAt": at}
+    return {**video, "progressSec": round(pos), "completed": completed, "lastWatchedAt": at, "completedAt": completed_at}
 
 
 @router.post("/import", response_model=List[VideoOut])

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from lib.auth import LEARNER, audit, current_member, new_id, now_iso, org_scope, require_perm
 from lib.course_access import ACCESS_STATES, can_manage, load_course
+from lib.notify_email import BRAND, app_url, notify_user
 from lib.db import db
 
 router = APIRouter(tags=["examinations"])
@@ -320,8 +321,18 @@ async def unpublish_exam(exam_id: str, request: Request, member: dict = Depends(
 
 @router.post("/exams/{exam_id}/results/publish", response_model=ExamIn)
 async def publish_results(exam_id: str, request: Request, member: dict = Depends(current_member)):
-    await _check_all_evaluated(await _exam(exam_id, member), member)
-    return await _set_status(exam_id, member, request, {"resultsPublished": True, "status": "Published", "publishedAt": now_iso()}, "Exam results published")
+    exam = await _exam(exam_id, member)
+    await _check_all_evaluated(exam, member)
+    out = await _set_status(exam_id, member, request, {"resultsPublished": True, "status": "Published", "publishedAt": now_iso()}, "Exam results published")
+    if not exam.get("resultsPublished"):  # emails only on the change to published; each learner gets only their own notice
+        course = await db.courses.find_one({**org_scope(member), "id": exam["courseId"]}, {"_id": 0, "name": 1}) or {}
+        for uid in await db.exam_attempts.distinct("userId", {**org_scope(member), **LIVE, "examId": exam_id, "status": "Submitted"}):
+            await notify_user(org_scope(member), uid, key=f"exam-results-{exam_id}-{uid}",
+                              subject=f"Results published: {exam['title']}"[:150], heading="Your exam result is available",
+                              intro="Results have been published for an exam you took.",
+                              details=[("Exam", exam["title"]), ("Course", course.get("name", ""))],
+                              cta_label="View my result", url=app_url(request, "/dashboard/learner/exams"))
+    return out
 
 
 @router.post("/exams/{exam_id}/results/withhold", response_model=ExamIn)

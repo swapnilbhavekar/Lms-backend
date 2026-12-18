@@ -148,6 +148,7 @@ class VideoOut(VideoIn):
     progressSec: int = 0
     completed: bool = False
     lastWatchedAt: Optional[str] = None
+    completedAt: Optional[str] = None  # first incomplete → completed transition (not backfilled for older completions)
 
 
 class VideoImportItem(VideoOut):

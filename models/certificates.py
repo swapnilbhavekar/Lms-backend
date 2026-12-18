@@ -46,6 +46,15 @@ class HistoryEntry(BaseModel):
     by: Optional[str] = None
 
 
+class VideoEligibilityOut(BaseModel):
+    """Mirrors frontend lib/progress.ts VideoEligibility. percent/eligible None = no measurable video (rule not applicable)."""
+    percent: Optional[float] = None
+    watchedSec: float = 0
+    totalSec: float = 0
+    videoCount: int = 0
+    eligible: Optional[bool] = None
+
+
 class CertificateOut(BaseModel):
     id: str
     certId: str
@@ -61,6 +70,7 @@ class CertificateOut(BaseModel):
     revokeReason: Optional[str] = None
     history: List[HistoryEntry] = Field(default_factory=list)
     template: Optional[TemplateOut] = None  # snapshot used for rendering/download
+    videoEligibility: Optional["VideoEligibilityOut"] = None  # learners only: server 95% video rule (None = not computed)
 
 
 class IssueIn(BaseModel):

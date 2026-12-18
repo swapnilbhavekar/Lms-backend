@@ -13,7 +13,7 @@ from typing import List, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from lib.auth import LEARNER, TRAINER, current_member, institute_scope, org_scope
+from lib.auth import LEARNER, TRAINER, current_member, institute_scope, now_iso, org_scope
 from lib.dates import today_iso
 from lib.db import db
 from routers.certificates import _status as cert_status
@@ -96,6 +96,46 @@ async def list_notifications(member: dict = Depends(current_member)):
         q["userId"] = {"$in": ["", *await db.users.distinct("id", institute_scope(member))]}
     docs = await db.notifications.find(q, {"_id": 0}).sort("at", -1).to_list(2000)
     return [{**d, "read": member["id"] in d.get("readBy", [])} for d in docs]
+
+
+# ---------------------------------------------------------------- learner read state
+# Learner notifications are derived in the learner portal (lib/learner.tsx); only WHICH of them a learner has read is
+# stored here — one doc per learner in `learner_notification_reads` {org_id, userId, ids}. Identity/org from the session.
+class LearnerReadIn(BaseModel):
+    ids: List[str] = Field(max_length=500)
+    read: bool = True
+
+
+class LearnerReadOut(BaseModel):
+    ids: List[str]
+
+
+LEARNER_READ_CAP = 5000  # most recent ids kept per learner
+
+
+def _learner_only(member: dict):
+    if member["role"] != LEARNER:
+        raise HTTPException(status_code=403, detail="Available to learners only.")
+
+
+@router.get("/learner/read", response_model=LearnerReadOut)
+async def learner_read_state(member: dict = Depends(current_member)):
+    _learner_only(member)
+    doc = await db.learner_notification_reads.find_one({**org_scope(member), "userId": member["id"]}, {"_id": 0, "ids": 1})
+    return {"ids": (doc or {}).get("ids", [])}
+
+
+@router.post("/learner/read", response_model=LearnerReadOut)
+async def set_learner_read_state(body: LearnerReadIn, member: dict = Depends(current_member)):
+    _learner_only(member)
+    if any(not isinstance(i, str) or not i or len(i) > 200 for i in body.ids):
+        raise HTTPException(status_code=422, detail="Invalid notification id.")
+    key = {**org_scope(member), "userId": member["id"]}
+    current = ((await db.learner_notification_reads.find_one(key, {"_id": 0, "ids": 1})) or {}).get("ids", [])
+    ids = list(dict.fromkeys([*current, *body.ids])) if body.read else [i for i in current if i not in set(body.ids)]
+    ids = ids[-LEARNER_READ_CAP:]
+    await db.learner_notification_reads.update_one(key, {"$set": {"ids": ids, "updated_at": now_iso()}}, upsert=True)
+    return {"ids": ids}
 
 
 @router.post("/read", response_model=dict)

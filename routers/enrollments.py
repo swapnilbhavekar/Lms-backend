@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from lib.auth import LEARNER, TRAINER, audit, current_member, new_id, now_iso, org_scope, require_perm
 from lib.dates import today_iso
+from lib.course_access import institute_course_ids
+from lib.notify_email import BRAND, app_url, notify_user
 from lib.db import db
 from models.phase1 import EnrollmentCreate, EnrollmentOut, EnrollmentResult, EnrollmentStatusIn, EnrollmentUpdate
 
@@ -98,6 +100,9 @@ async def create_enrollments(body: EnrollmentCreate, request: Request, member: d
             s = {"selfEnroll": c.get("status") == "Published", "approval": c.get("difficulty") == "Advanced"}
         if not s["selfEnroll"]:
             raise HTTPException(status_code=403, detail=f"Self-enrollment is turned off for “{name}”.")
+        allowed = await institute_course_ids(member)  # Active-institute learners: only courses visible for their institute
+        if allowed is not None and body.targetId not in allowed:
+            raise HTTPException(status_code=403, detail=f"“{name}” isn't available through your institute.")
         approval = bool(s["approval"])
     ids = list(dict.fromkeys(body.userIds))
     end_date = body.endDate
@@ -172,7 +177,16 @@ async def change_status(enr_id: str, body: EnrollmentStatusIn, request: Request,
     if res.matched_count == 0:
         raise HTTPException(status_code=409, detail="This enrollment was just changed by someone else — refresh and try again.")
     await audit(member, action, "enrollment", enr_id, enr_id, entry["note"] or "", request)
-    return {**old, "state": body.state, **extra, "history": [*old["history"], entry]}
+    if body.state in ("Approved", "Rejected"):  # only after the guarded transition succeeded
+        coll, field = (db.courses, "name") if old.get("targetType", "course") == "course" else (db.learning_paths, "title")
+        target = (await coll.find_one({**org_scope(member), "id": old["targetId"]}, {"_id": 0, field: 1}) or {}).get(field, "")
+        approved = body.state == "Approved"
+        await notify_user(org_scope(member), old["userId"], key=f"enrollment-{enr_id}-{body.state}",
+                          subject=f"Enrollment {'approved' if approved else 'not approved'}: {target}"[:150],
+                          heading="Your enrollment was approved" if approved else "Your enrollment request wasn't approved",
+                          intro=("You can now start learning." if approved else "Your enrollment request was reviewed and not approved."),
+                          details=[("Enrollment", target), ("Status", body.state), ("Note", entry["note"] or "")],
+                          cta_label="Open my enrollments", url=app_url(request, "/dashboard/learner/enrollments"))
 
 
 @router.post("/import", response_model=List[EnrollmentOut])

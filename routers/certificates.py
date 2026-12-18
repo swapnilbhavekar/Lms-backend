@@ -10,7 +10,7 @@ import random
 from datetime import date, datetime, timezone
 from typing import Dict, List
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pymongo.errors import DuplicateKeyError
 
 from lib.auth import LEARNER, audit, current_member, institute_scope, new_id, now_iso, org_scope, require_perm
@@ -22,6 +22,9 @@ from models.certificates import (CertificateOut, CertImportIn, EligibleOut, Issu
 from routers.exams import _result as exam_result
 from routers.course_rules import attendance_threshold
 from routers.progress import _progress
+from routers.videos import video_watch_status
+from lib.certificate_pdf import certificate_pdf
+from lib.notify_email import BRAND, app_url, notify_user
 
 router = APIRouter(prefix="/certificates", tags=["certificates"])
 HIDE = {"_id": 0, "org_id": 0, "deleted": 0, "created_at": 0, "created_by": 0}
@@ -118,6 +121,11 @@ async def _eligibility(member: dict, course: dict, user: dict, rule: dict) -> st
     if not ((prog["totalLessons"] and prog["percent"] >= 100) or completed_enrollment):
         return None
     basis = [f"Course completed ({prog['completedLessons']}/{prog['totalLessons']} lessons)" if prog["totalLessons"] and prog["percent"] >= 100 else "Enrollment marked Completed"]
+    videos = await video_watch_status(org, user["id"], course["id"])  # 95% video rule, server data only
+    if videos["eligible"] is False:
+        return None
+    if videos["eligible"]:
+        basis.append(f"videos {videos['percent']}% watched")
     if rule.get("requireAttendance"):
         sessions = await db.live_sessions.find({**org, **LIVE, "courseId": course["id"], "status": {"$in": ["Completed", "Live"]}, "participants.userId": user["id"]},
                                                {"_id": 0, "participants": 1}).to_list(2000)
@@ -139,6 +147,17 @@ async def _eligibility(member: dict, course: dict, user: dict, rule: dict) -> st
                 return None
         basis.append("exams passed" if exams else "no exams")
     return " · ".join(basis)
+
+
+# Legacy policy: the server-side 95% video rule for DOWNLOADS applies only to certificates CREATED on the server at/after
+# this instant (immutable created_at_ts — never the staff-entered issuedAt). Earlier certificates are exempt.
+VIDEO_RULE_CUTOFF_TS = datetime(2026, 12, 17, 12, 40, 0, tzinfo=timezone.utc).timestamp()
+
+
+def _video_rule_applies(cert: dict) -> bool:
+    """True when the 95% download rule applies (no creation time recorded → rule applies, the stricter choice)."""
+    ts = cert.get("created_at_ts")
+    return cert.get("targetType", "course") == "course" and not (isinstance(ts, (int, float)) and ts < VIDEO_RULE_CUTOFF_TS)
 
 
 def _history(action: str, member: dict, note: str | None = None) -> dict:
@@ -260,7 +279,17 @@ async def eligible_learners(member: dict = Depends(current_member)):
 
 @router.get("", response_model=List[CertificateOut])
 async def list_certificates(member: dict = Depends(current_member)):
-    return await db.certificates.find(await _scope_filter(member), HIDE).sort("created_at_ts", -1).to_list(20000)
+    certs = await db.certificates.find(await _scope_filter(member), HIDE).sort("created_at_ts", -1).to_list(20000)
+    if member["role"] == LEARNER:  # own certificates only (scope filter); download lock comes from the server video rule
+        org, cache = org_scope(member), {}
+        for c in certs:
+            if _video_rule_applies(c):
+                if c["targetId"] not in cache:
+                    cache[c["targetId"]] = await video_watch_status(org, member["id"], c["targetId"])
+                c["videoEligibility"] = cache[c["targetId"]]
+            elif c.get("targetType", "course") == "course":
+                c["videoEligibility"] = None  # legacy (created before the cutoff): exempt — no download lock
+    return certs
 
 
 async def _new_cert_id() -> str:
@@ -310,12 +339,38 @@ async def issue_certificate(body: IssueIn, request: Request, member: dict = Depe
         except DuplicateKeyError:
             continue
     await audit(member, "Certificate issued", "course", course["id"], course["name"], f"{doc['certId']} → {user['name']}", request)
+    await notify_user(org, user["id"], key=f"certificate-{doc['id']}", subject=f"Your certificate for {course['name']}"[:150],
+                      heading="You've earned a certificate", intro="Congratulations — a certificate has been issued to you.",
+                      details=[("Course", course["name"]), ("Certificate ID", doc["certId"]), ("Issued", body.issuedAt)],
+                      cta_label="View my certificates", url=app_url(request, "/dashboard/learner/certificates"))
     return {k: v for k, v in doc.items() if k not in HIDE and k != "created_at_ts"}
 
 
 async def _push(cert: dict, member: dict, update: dict, entry: dict) -> dict:
     return await db.certificates.find_one_and_update({**org_scope(member), "id": cert["id"]}, {"$set": update, "$push": {"history": entry}},
                                                      projection=HIDE, return_document=True)
+
+
+@router.get("/{cert_id}/download")
+async def download_certificate(cert_id: str, member: dict = Depends(current_member)):
+    """Certificate PDF rendered on the server from the stored record + its template snapshot (nothing from the browser).
+    Visibility = the same scope as GET /certificates (learners: own only; org/institute; trainers: their courses).
+    Learners: revoked certificates and courses failing the server 95% video rule are refused."""
+    cert = await _get_cert(cert_id, member)
+    if member["role"] == LEARNER:
+        if cert.get("revoked"):
+            raise HTTPException(status_code=409, detail="This certificate has been revoked.")
+        if _video_rule_applies(cert):  # legacy certificates created before the cutoff are exempt
+            videos = await video_watch_status(org_scope(member), member["id"], cert["targetId"])
+            if videos["eligible"] is False:
+                raise HTTPException(status_code=403, detail=f"Watch at least 95% of the course videos to download this certificate ({videos['percent']}% so far).")
+    template = cert.get("template") or next((t for t in await _templates(member) if t["id"] == cert.get("templateId")), None) \
+        or next((t for t in await _templates(member) if t.get("isDefault")), None)
+    if not template:
+        raise HTTPException(status_code=409, detail="This certificate's template is no longer available.")
+    pdf = certificate_pdf(template, cert)
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{cert["certId"]}.pdf"', "Cache-Control": "no-store"})
 
 
 @router.post("/{cert_id}/revoke", response_model=CertificateOut)

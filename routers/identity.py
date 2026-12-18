@@ -17,6 +17,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from lib.auth import (ADMIN_ROLES, ALL, ENV, LEARNER, ORG_ADMIN, SUPER_ADMIN, TRAINER, SYSTEM_BY_NAME, SYSTEM_ROLES, audit, current_member,
                       new_id, now_iso, org_scope, require_perm)
 from emailer import EMAIL_FROM_NAME, send_email
+from lib.notify_email import BRAND, app_url, notify_user
+from lib.dates import today_iso
 from lib.db import db
 from models.phase1 import (AuditOut, AuditPage, PasswordResetOut, ImportResult, MeOut, ProfileUpdate, RoleIn, RoleOut, RoleUpdate, UserIn, UserOut, UserPage,
                            UserUpdate)
@@ -36,12 +38,19 @@ def _out(u: dict) -> dict:
 @router.get("/me", response_model=MeOut)
 async def me(member: dict = Depends(current_member)):
     org = await db.organizations.find_one({"id": member["org_id"]}, HIDE) or {}
-    return {**_out(member), "org_id": member["org_id"], "org_name": org.get("name", ""), "org_type": org.get("type", ""), "permissions": member["permissions"]}
+    extra = (await db.users.find_one({"org_id": member["org_id"], "id": member["id"]}, {"_id": 0, "profileExtra": 1}) or {}).get("profileExtra")
+    return {**_out(member), "org_id": member["org_id"], "org_name": org.get("name", ""), "org_type": org.get("type", ""), "permissions": member["permissions"],
+            "profileExtra": extra}
 
 
 @router.put("/me", response_model=UserOut)
 async def update_profile(body: ProfileUpdate, request: Request, member: dict = Depends(current_member)):
     changes = body.model_dump(exclude_none=True)
+    if "profileExtra" in changes:  # extra fields: learners only, own record (id/org from the session), no future birth date
+        if member["role"] != LEARNER:
+            raise HTTPException(status_code=403, detail="Extra profile fields are available to learners only.")
+        if changes["profileExtra"]["dob"] and changes["profileExtra"]["dob"] > today_iso():
+            raise HTTPException(status_code=422, detail="Date of birth can't be in the future.")
     if changes:
         await db.users.update_one({"id": member["id"]}, {"$set": {**changes, "updated_at": now_iso(), "updated_by": member["id"]}})
         await audit(member, "Profile updated", "user", member["id"], member["name"], ", ".join(changes), request)
@@ -191,6 +200,12 @@ async def update_user(user_id: str, body: UserUpdate, request: Request, member: 
     await db.users.update_one({"id": user_id}, {"$set": {**changes, **extra, "updated_at": now_iso(), "updated_by": member["id"]}})
     if "role" in changes and changes["role"] != target["role"]:
         await audit(member, "Role changed", "user", user_id, target["name"], f"{target['role']} → {changes['role']}", request)
+        org_name = (await db.organizations.find_one({"id": member["org_id"]}, {"_id": 0, "name": 1}) or {}).get("name", "")
+        await notify_user(org_scope(member), user_id, key=f"role-{user_id}-{changes['role']}-{int(time.time() // 60)}",
+                          subject=f"Your {BRAND} role has been updated", heading="Your account role was updated",
+                          intro=f"An administrator has assigned you a new role{(' in ' + org_name) if org_name else ''}.",
+                          details=[("New role", changes["role"]), ("Organization", org_name)],
+                          cta_label=f"Sign in to {BRAND}", url=app_url(request, "/login"))
     if "status" in changes and changes["status"] != target["status"]:
         label = "Sign-up approved" if extra else ("User deactivated" if changes["status"] == "Suspended" else "User reactivated")
         await audit(member, label, "user", user_id, target["name"], request=request)

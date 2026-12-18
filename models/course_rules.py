@@ -44,3 +44,9 @@ class EnrollSettings(BaseModel):
 
 class EnrollSettingsImportIn(BaseModel):
     settings: Dict[str, EnrollSettings] = Field(default_factory=dict)
+
+
+class AttendanceRequirementOut(BaseModel):
+    """Learner-safe view of a course's attendance requirement (course rule, not the certificate rule)."""
+    courseId: str
+    threshold: int

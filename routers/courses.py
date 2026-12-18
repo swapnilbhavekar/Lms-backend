@@ -7,7 +7,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from lib.auth import DEFAULT_ORG_ID, LEARNER, TRAINER, audit, current_member, now_iso, org_scope, require_perm
-from lib.course_access import can_manage
+from lib.course_access import can_manage, institute_course_ids
 from lib.db import db
 from models.course import Course, CourseSettings, CourseTrainersIn
 
@@ -49,7 +49,8 @@ async def list_courses(member: dict = Depends(current_member)):
         return docs
     if member["role"] == LEARNER:  # drafts/hidden courses only when the learner is already enrolled
         enrolled = set(await db.enrollments.distinct("targetId", {**org_scope(member), "userId": member["id"], "targetType": "course"}))
-        return [d for d in docs if _learner_can_see(d, enrolled)]
+        allowed = await institute_course_ids(member)  # Active-institute learners: only their institute's visible courses
+        return [d for d in docs if _learner_can_see(d, enrolled) and (allowed is None or d["id"] in allowed or d["id"] in enrolled)]
     if member["role"] == TRAINER:
         return [d for d in docs if d.get("status") == "Published" or member["id"] in d["trainerIds"] or d.get("instructor") == member["name"]]
     return docs

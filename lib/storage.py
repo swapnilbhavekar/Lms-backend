@@ -1,26 +1,21 @@
-"""Tigris S3-compatible object storage for LMS files.
-
-MongoDB stores file metadata; Tigris stores file bytes.
-Downloads remain private and are served through LMS access checks.
-"""
-
-import asyncio
+"""Emergent managed object storage — the single file store for the LMS (images, videos, PDFs, …).
+Only metadata lives in MongoDB (`files` collection); bytes live in object storage. The storage has no
+delete or presigned-URL API, so deletes are soft and every download goes through our access checks."""
 import logging
 import os
-import uuid
 from pathlib import Path
 
-import boto3
-from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+import httpx
 
 logger = logging.getLogger(__name__)
 
+STORAGE_BASE = (os.environ.get("INTEGRATION_PROXY_URL") or "").strip() or "https://integrations.emergentagent.com"
+STORAGE_URL = STORAGE_BASE.rstrip("/") + "/objstore/api/v1/storage"
 APP_PREFIX = "creativewebo-lms"
-MAX_UPLOAD_BYTES = 200 * 1024 * 1024
-CACHE_DIR = Path(os.environ.get("FILE_CACHE_DIR", "/tmp/lms-file-cache"))
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024  # agreed per-file cap (200 MB); files are stored unmodified
+CACHE_DIR = Path(os.environ.get("FILE_CACHE_DIR", "/tmp/lms-file-cache"))  # local read cache for range/seek requests
 
-_s3_client = None
+_storage_key: str | None = None
 
 
 class StorageError(Exception):
@@ -29,118 +24,81 @@ class StorageError(Exception):
         self.status = status
 
 
-def _get_s3_client():
-    global _s3_client
-
-    if _s3_client is not None:
-        return _s3_client
-
-    access_key = os.environ.get("AWS_ACCESS_KEY_ID")
-    secret_key = os.environ.get("AWS_SECRET_ACCESS_KEY")
-    endpoint = os.environ.get("AWS_ENDPOINT_URL_S3")
-    region = os.environ.get("AWS_REGION", "auto")
-
-    if not all([access_key, secret_key, endpoint]):
+async def _init(force: bool = False) -> str:
+    global _storage_key
+    if _storage_key and not force:
+        return _storage_key
+    key = os.environ.get("EMERGENT_LLM_KEY")
+    if not key:
         raise StorageError(503, "File storage is not configured.")
-
-    try:
-        _s3_client = boto3.client(
-            "s3",
-            endpoint_url=endpoint,
-            aws_access_key_id=access_key,
-            aws_secret_access_key=secret_key,
-            region_name=region,
-            config=Config(
-                signature_version="s3v4",
-                connect_timeout=30,
-                read_timeout=600,
-                retries={"max_attempts": 2},
-            ),
-        )
-        return _s3_client
-    except Exception:
-        logger.exception("Could not initialize Tigris storage client")
-        raise StorageError(503, "File storage is unavailable.")
+    async with httpx.AsyncClient(timeout=30) as client:
+        resp = await client.post(f"{STORAGE_URL}/init", json={"emergent_key": key})
+    if resp.status_code != 200:
+        logger.error("storage init failed: %s %s", resp.status_code, resp.text[:200])
+        raise StorageError(503, "File storage is unavailable right now. Please try again later.")
+    _storage_key = resp.json()["storage_key"]
+    return _storage_key
 
 
-def _bucket_name() -> str:
-    bucket = os.environ.get("AWS_BUCKET_NAME")
-    if not bucket:
-        raise StorageError(503, "File storage bucket is not configured.")
-    return bucket
-
-
-def _handle_storage_error(exc: Exception):
-    if isinstance(exc, ClientError):
-        error = exc.response.get("Error", {})
-        code = str(error.get("Code", ""))
-        logger.error("Tigris storage error: %s", code)
-
-        if code in ("NoSuchKey", "NotFound", "404"):
-            raise StorageError(404, "File not found in storage.")
-        if code in ("AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch"):
-            raise StorageError(503, "File storage access is unavailable.")
-
-    logger.exception("Tigris storage operation failed")
+def _raise_for(resp: httpx.Response):
+    if resp.status_code < 300:
+        return
+    logger.error("storage error: %s %s", resp.status_code, resp.text[:200])
+    if resp.status_code == 439:
+        raise StorageError(507, "The storage quota has been reached. Ask an administrator to free up space or raise the quota.")
+    if resp.status_code in (402, 403):
+        raise StorageError(503, "File storage access is suspended for this account.")
     raise StorageError(502, "File storage request failed. Please try again.")
 
 
-def _upload_sync(path: str, file_path: str, content_type: str):
-    client = _get_s3_client()
-    client.upload_file(
-        file_path,
-        _bucket_name(),
-        path,
-        ExtraArgs={"ContentType": content_type},
-    )
+async def _chunks(file_path: str):
+    # AsyncClient needs an async byte stream — a plain file handle raises
+    # "Attempted to send an sync request with an AsyncClient instance".
+    with open(file_path, "rb") as fh:
+        while chunk := fh.read(1024 * 1024):
+            yield chunk
 
 
 async def put_file(path: str, file_path: str, content_type: str) -> dict:
-    """Upload a file to Tigris and return its storage path."""
-    if not os.path.isfile(file_path):
-        raise StorageError(400, "Upload file not found.")
-
+    """Uploads a local file byte-for-byte (streamed, never fully in memory). Retries once with a fresh key on 404."""
     size = os.path.getsize(file_path)
-    if size > MAX_UPLOAD_BYTES:
-        raise StorageError(413, "File exceeds the 200 MB upload limit.")
-
-    try:
-        await asyncio.to_thread(_upload_sync, path, file_path, content_type)
-        return {"path": path}
-    except StorageError:
-        raise
-    except (ClientError, BotoCoreError, OSError) as exc:
-        _handle_storage_error(exc)
-
-
-def _download_sync(path: str, destination: str):
-    client = _get_s3_client()
-    client.download_file(_bucket_name(), path, destination)
+    for attempt in (0, 1):
+        key = await _init(force=attempt == 1)
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=30)) as client:
+                resp = await client.put(f"{STORAGE_URL}/objects/{path}", content=_chunks(file_path),
+                                        headers={"X-Storage-Key": key, "Content-Type": content_type, "Content-Length": str(size)})
+        except httpx.TimeoutException:
+            raise StorageError(504, "The upload to file storage timed out. Please try again.")
+        except httpx.HTTPError as exc:
+            logger.error("storage upload transport error: %r", exc)
+            raise StorageError(502, "Couldn't reach file storage. Please try again.")
+        if resp.status_code == 404 and attempt == 0:
+            continue
+        _raise_for(resp)
+        return resp.json()
+    raise StorageError(502, "File storage request failed.")
 
 
 async def cached_copy(file_id: str, path: str) -> Path:
-    """Download an object once into local cache for FileResponse and video seeking."""
+    """Local copy of a stored object (downloaded once) so video seeking can use HTTP Range."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
-    # file_id is generated by the LMS; basename prevents path traversal.
-    safe_id = Path(file_id).name
-    target = CACHE_DIR / safe_id
-
+    target = CACHE_DIR / file_id
     if target.exists():
         return target
-
-    tmp = CACHE_DIR / f"{safe_id}.{uuid.uuid4().hex}.part"
-
-    try:
-        await asyncio.to_thread(_download_sync, path, str(tmp))
+    tmp = CACHE_DIR / f"{file_id}.part"
+    for attempt in (0, 1):
+        key = await _init(force=attempt == 1)
+        async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=30)) as client:
+            async with client.stream("GET", f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}) as resp:
+                if resp.status_code == 404 and attempt == 0:
+                    continue
+                if resp.status_code >= 300:
+                    await resp.aread()
+                    _raise_for(resp)
+                with open(tmp, "wb") as out:
+                    async for chunk in resp.aiter_bytes(1024 * 1024):
+                        out.write(chunk)
         tmp.replace(target)
         return target
-    except StorageError:
-        raise
-    except (ClientError, BotoCoreError, OSError) as exc:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
-        _handle_storage_error(exc)
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
+    raise StorageError(404, "File not found in storage.")

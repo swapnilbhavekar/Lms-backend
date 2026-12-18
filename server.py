@@ -85,6 +85,7 @@ from routers.feedback import router as feedback_router  # noqa: E402
 from routers.discussions import router as discussions_router  # noqa: E402
 from routers.notifications import router as notifications_router  # noqa: E402
 from routers.demo_requests import router as demo_requests_router  # noqa: E402
+from routers.activity import router as activity_router  # noqa: E402
 from fastapi import Request  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
@@ -116,6 +117,7 @@ api_router.include_router(feedback_router)
 api_router.include_router(discussions_router)
 api_router.include_router(notifications_router)
 api_router.include_router(demo_requests_router)
+api_router.include_router(activity_router)
 
 
 @app.exception_handler(Exception)

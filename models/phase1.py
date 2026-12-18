@@ -29,10 +29,22 @@ class UserUpdate(BaseModel):
     courses: Optional[int] = Field(default=None, ge=0)
 
 
+class ProfileExtra(BaseModel):
+    """Learner-only extra profile fields (mirror: frontend lib/me.ts ProfileExtra). Stored on the user's own record."""
+    dob: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    gender: str = Field(default="", max_length=40)
+    qualification: str = Field(default="", max_length=160)
+    city: str = Field(default="", max_length=120)
+    address: str = Field(default="", max_length=500)
+    emergencyContact: str = Field(default="", max_length=160)
+    bio: str = Field(default="", max_length=1000)
+
+
 class ProfileUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=2, max_length=120)
     phone: Optional[str] = Field(default=None, max_length=40)
     department: Optional[str] = Field(default=None, max_length=120)
+    profileExtra: Optional[ProfileExtra] = None  # learners only (PUT /me)
 
 
 class UserOut(BaseModel):
@@ -85,6 +97,7 @@ class MeOut(UserOut):
     org_name: str
     org_type: str
     permissions: List[str]
+    profileExtra: Optional[ProfileExtra] = None  # own record only — never in staff user lists (UserOut)
 
 
 class OrgIn(BaseModel):

@@ -9,7 +9,7 @@ from email_guard import _assert_safe_email
 logger = logging.getLogger(__name__)
 # `or`, not a default= argument: the platform sets this to "" when it has no value.
 EMAIL_BASE = (os.environ.get("INTEGRATION_PROXY_URL") or "").strip() or "https://integrations.emergentagent.com"
-EMAIL_FROM_NAME = "CreativeWebo LMS"
+EMAIL_FROM_NAME = "Get Your LMS"
 EMAIL_REPLY_TO = None
 BILLING_CODES = ("insufficient_credits", "integration_disabled", "daily_limit_reached")
 

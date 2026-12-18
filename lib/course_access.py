@@ -7,6 +7,24 @@ from lib.db import db
 ACCESS_STATES = ["Approved", "Completed"]
 
 
+async def institute_course_ids(member: dict) -> set[str] | None:
+    """Coaching-institute rule for learners: the course ids an ACTIVE institute marks visible — the only courses its
+    learners may discover / self-enroll in. None = no institute restriction (not a learner, no institute, or the
+    institute is Inactive → normal org catalog). Membership comes from server records only (users.institute_id,
+    cross-checked against the institute's learnerIds), never from the request."""
+    if member["role"] != LEARNER:
+        return None
+    user = await db.users.find_one({**org_scope(member), "id": member["id"]}, {"_id": 0, "institute_id": 1})
+    iid = (user or {}).get("institute_id")
+    if not iid:
+        return None
+    inst = await db.institutes.find_one({**org_scope(member), "id": iid, "status": "Active", "learnerIds": member["id"], "deleted": {"$ne": True}},
+                                        {"_id": 0, "courses": 1})
+    if not inst:
+        return None
+    return {c["courseId"] for c in inst.get("courses") or [] if c.get("courseId") and c.get("visible", True)}
+
+
 async def load_course(course_id: str, member: dict) -> dict:
     course = await db.courses.find_one({**org_scope(member), "id": course_id}, {"_id": 0, "id": 1, "name": 1, "status": 1, "trainerIds": 1, "instructor": 1})
     if not course:

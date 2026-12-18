@@ -9,9 +9,9 @@ trainers; session notes — whoever may manage the session (same rule as marking
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from lib.auth import LEARNER, audit, current_member, now_iso, org_scope, require_perm
-from lib.course_access import can_manage, load_course
+from lib.course_access import ACCESS_STATES, can_manage, load_course
 from lib.db import db
-from models.course_rules import AttendanceImportIn, AttendanceRuleIn, AttendanceSettingsOut, EnrollSettings, EnrollSettingsImportIn, SessionMeta
+from models.course_rules import AttendanceImportIn, AttendanceRequirementOut, AttendanceRuleIn, AttendanceSettingsOut, EnrollSettings, EnrollSettingsImportIn, SessionMeta
 from routers.live_sessions import _can_manage_session
 
 router = APIRouter(tags=["course-rules"])
@@ -37,6 +37,19 @@ async def attendance_settings(member: dict = Depends(current_member)):
     rules = {r["courseId"]: r["threshold"] async for r in db.attendance_rules.find(org, {"_id": 0, "courseId": 1, "threshold": 1})}
     meta = {m.pop("sessionId"): m async for m in db.attendance_meta.find(org, {"_id": 0, "org_id": 0, "updated_at": 0, "updated_by": 0})}
     return {"rules": rules, "meta": meta}
+
+
+@router.get("/attendance/requirements", response_model=list[AttendanceRequirementOut])
+async def my_attendance_requirements(member: dict = Depends(current_member)):
+    """Learners only: the required attendance % for each course THEY are enrolled in (Approved/Completed), from the same
+    `attendance_rules` staff configure (server default when a course has none). Only courseId + threshold are returned —
+    no session notes, correction logs or other learners' data. Staff keep using /attendance/settings."""
+    if member["role"] != LEARNER:
+        raise HTTPException(status_code=403, detail="Available to learners only.")
+    org = org_scope(member)
+    cids = await db.enrollments.distinct("targetId", {**org, "deleted": {"$ne": True}, "userId": member["id"], "targetType": "course", "state": {"$in": ACCESS_STATES}})
+    rules = {r["courseId"]: r["threshold"] async for r in db.attendance_rules.find({**org, "courseId": {"$in": cids}}, {"_id": 0, "courseId": 1, "threshold": 1})}
+    return [{"courseId": cid, "threshold": rules.get(cid, DEFAULT_THRESHOLD)} for cid in sorted(cids)]
 
 
 @router.put("/attendance/rules/{course_id}", response_model=AttendanceRuleIn)
